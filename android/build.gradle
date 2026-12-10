@@ -49,7 +49,6 @@ android {
         }
 
         buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString()
-        buildConfigField "boolean", "LAYLA_DOWNLOADER_TRACE", providers.gradleProperty("laylaDownloaderTrace").orElse("false").get().toBoolean().toString()
         buildConfigField "String", "LIBRARY_VERSION", "\"${getVersionFromPackageJson()}\""
     }
 

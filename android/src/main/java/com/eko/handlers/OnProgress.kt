@@ -73,16 +73,14 @@ class OnProgress(
                     // are handled by DownloadManager internally with automatic retry. We just poll less frequently
                     // during pause (see getSleepDuration) and continue reporting progress when resumed.
                     status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                    if (com.eko.BuildConfig.LAYLA_DOWNLOADER_TRACE) {
-                        val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                        if (status != lastStatus || reason != lastReason) {
-                            DownloadTrace.managerStatus(config.id, downloadId, status, reason,
-                                downloader.getReasonText(status, reason),
-                                getColumnValue(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR, cursor),
-                                getColumnValue(DownloadManager.COLUMN_TOTAL_SIZE_BYTES, cursor))
-                            lastStatus = status
-                            lastReason = reason
-                        }
+                    val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                    if (status != lastStatus || reason != lastReason) {
+                        DownloadTrace.managerStatus(config.id, downloadId, status, reason,
+                            downloader.getReasonText(status, reason),
+                            getColumnValue(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR, cursor),
+                            getColumnValue(DownloadManager.COLUMN_TOTAL_SIZE_BYTES, cursor))
+                        lastStatus = status
+                        lastReason = reason
                     }
                     when (status) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
@@ -90,7 +88,6 @@ class OnProgress(
                             return@use
                         }
                         DownloadManager.STATUS_FAILED -> {
-                            val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                             val reasonText = downloader.getReasonText(status, reason)
                             throw Exception(reasonText)
                         }

@@ -10,7 +10,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** Enabled in support APKs built with -PlaylaDownloaderTrace=true. */
 internal object DownloadTrace {
     private val file = File("/data/data/com.layla/cache/logs/rnbackgrounddownloader.log")
     private val timestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
@@ -32,7 +31,6 @@ internal object DownloadTrace {
     }
 
     fun record(id: String?, message: () -> String) {
-        if (!BuildConfig.LAYLA_DOWNLOADER_TRACE) return
         try {
             val entry = urls.replace("task=$id ${message()}") { endpoint(it.value) }
                 .replace('\r', ' ').replace('\n', ' ').take(8192)
