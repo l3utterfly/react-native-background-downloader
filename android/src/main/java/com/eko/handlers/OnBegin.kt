@@ -22,28 +22,25 @@ class OnBegin(
 
     override fun call(): OnBeginState {
         var urlConnection: HttpURLConnection? = null
-        try {
+        val state = try {
             DownloadTrace.record(config.id) { "DownloadManager metadata HEAD ${config.url}" }
-            urlConnection = getConnection(config.url)
+            urlConnection = URL(config.url).openConnection() as HttpURLConnection
+            requestMetadata(urlConnection)
             val urlHeaders = urlConnection.headerFields
             val headers = getHeaders(urlConnection, urlHeaders)
-            urlConnection.inputStream.close()
-
-            val bytesExpected = getContentLength(headers)
-            callback.onBegin(config.id, headers, bytesExpected)
-            return OnBeginState(config.id, headers, bytesExpected)
+            OnBeginState(config.id, headers, getContentLength(headers))
         } catch (e: Exception) {
-            DownloadTrace.failure(config.id, "DownloadManager metadata HEAD", e)
-            throw Exception(e)
+            DownloadTrace.failure(config.id, "DownloadManager metadata HEAD unavailable; continuing progress polling", e)
+            OnBeginState(config.id, Arguments.createMap(), -1L)
         } finally {
             urlConnection?.disconnect()
         }
+        callback.onBegin(config.id, state.headers, state.expectedBytes)
+        return state
     }
 
     @Throws(Exception::class)
-    private fun getConnection(urlString: String): HttpURLConnection {
-        val url = URL(urlString)
-        val urlConnection = url.openConnection() as HttpURLConnection
+    private fun requestMetadata(urlConnection: HttpURLConnection) {
         // Requests only headers from the server.
         // Prevents memory leaks for invalid connections.
         urlConnection.requestMethod = "HEAD"
@@ -59,8 +56,6 @@ class OnBegin(
         if (httpStatusCode != HttpURLConnection.HTTP_OK && httpStatusCode != HttpURLConnection.HTTP_PARTIAL) {
             throw Exception("HTTP response not valid: $httpStatusCode")
         }
-
-        return urlConnection
     }
 
     private fun getHeaders(urlConnection: URLConnection, urlHeaders: Map<String, List<String>>): WritableMap {

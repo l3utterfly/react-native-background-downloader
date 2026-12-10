@@ -406,6 +406,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
           }
           val localUri = downloadStatus.getString("localUri")
 
+          if (status == DownloadManager.STATUS_FAILED) downloader.traceManagerProblem(config.id, downloadId)
           stopTaskProgress(config.id)
 
           synchronized(sharedLock) {
@@ -970,7 +971,8 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
       // First check if it's a paused UIDT job (Android 14+)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         if (UIDTDownloadJobService.isPausedJob(configId)) {
-          downloader.resumeResumable(configId, resumableDownloadListener)
+          val resumed = downloader.resumeResumable(configId, resumableDownloadListener)
+          DownloadTrace.record(configId) { "resume backend=UIDT accepted=$resumed" }
           logD(NAME, "Resumed paused UIDT job: $configId")
           return
         }
@@ -978,7 +980,8 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
 
       // Check if it's a paused resumable download in the foreground service
       if (downloader.resumableDownloader.isPaused(configId)) {
-        downloader.resumeResumable(configId, resumableDownloadListener)
+        val resumed = downloader.resumeResumable(configId, resumableDownloadListener)
+        DownloadTrace.record(configId) { "resume backend=foregroundService accepted=$resumed" }
         logD(NAME, "Resumed paused resumable download: $configId")
         return
       }
@@ -986,10 +989,16 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
       // Check if we have saved paused state from a DownloadManager download
       if (downloader.isPaused(configId)) {
         val resumed = downloader.resume(configId, resumableDownloadListener)
+        DownloadTrace.record(configId) { "resume backend=savedPause accepted=$resumed" }
         if (resumed) {
           logD(NAME, "Resumed download via ResumableDownloader: $configId")
         }
         return
+      }
+      val managerId = configIdToDownloadId[configId]
+      DownloadTrace.record(configId) {
+        if (managerId != null) "resume no-op: Android DownloadManager owns id=$managerId"
+        else "resume no-op: no saved pause state or tracked DownloadManager row"
       }
     }
   }

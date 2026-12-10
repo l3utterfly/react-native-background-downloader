@@ -30,6 +30,16 @@ internal object DownloadTrace {
         "[invalid URL]"
     }
 
+    // Provider messages can include a relative request target or echoed request headers.
+    private val credentialHeaders = Regex("""(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*[:=].*""")
+    private val requestQuery = Regex("""\?[^\s<>"']+""")
+
+    fun providerError(value: String?): String {
+        if (value.isNullOrBlank()) return "[none]"
+        return value.lineSequence().first().replace(credentialHeaders, "[redacted header]")
+            .replace(urls) { endpoint(it.value) }.replace(requestQuery, "?[redacted]").take(1024)
+    }
+
     fun record(id: String?, message: () -> String) {
         try {
             val entry = urls.replace("task=$id ${message()}") { endpoint(it.value) }

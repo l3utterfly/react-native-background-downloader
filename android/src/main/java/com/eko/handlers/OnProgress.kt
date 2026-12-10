@@ -48,6 +48,7 @@ class OnProgress(
     override fun call(): OnProgressState? {
         var lastStatus = -1
         var lastReason = -1
+        var lastModified = -1L
         while (isRunning) {
             var status = -1
             val query = DownloadManager.Query()
@@ -74,13 +75,17 @@ class OnProgress(
                     // during pause (see getSleepDuration) and continue reporting progress when resumed.
                     status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                     val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                    if (status != lastStatus || reason != lastReason) {
+                    val modified = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP))
+                    val needsDetail = status == DownloadManager.STATUS_PAUSED || status == DownloadManager.STATUS_FAILED
+                    if (status != lastStatus || reason != lastReason || (needsDetail && modified != lastModified)) {
                         DownloadTrace.managerStatus(config.id, downloadId, status, reason,
                             downloader.getReasonText(status, reason),
                             getColumnValue(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR, cursor),
                             getColumnValue(DownloadManager.COLUMN_TOTAL_SIZE_BYTES, cursor))
+                        if (needsDetail) downloader.traceManagerProblem(config.id, downloadId)
                         lastStatus = status
                         lastReason = reason
+                        lastModified = modified
                     }
                     when (status) {
                         DownloadManager.STATUS_SUCCESSFUL -> {

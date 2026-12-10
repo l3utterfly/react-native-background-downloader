@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.database.Cursor
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -709,6 +712,7 @@ class Downloader(private val context: Context, private val storageManager: com.e
         DownloadManager.ERROR_INSUFFICIENT_SPACE -> "ERROR_INSUFFICIENT_SPACE"
         DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "ERROR_TOO_MANY_REDIRECTS"
         DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "ERROR_UNHANDLED_HTTP_CODE"
+        in 400..599 -> "HTTP_$reason"
         else -> "ERROR_UNKNOWN"
       }
       DownloadManager.STATUS_PAUSED -> when (reason) {
@@ -720,5 +724,39 @@ class Downloader(private val context: Context, private val storageManager: com.e
       }
       else -> "UNKNOWN"
     }
+  }
+
+  internal fun traceManagerProblem(id: String, downloadId: Long) = DownloadTrace.record(id) {
+    // The public reason collapses many errors into WAITING_TO_RETRY. AOSP keeps
+    // the transfer's message on the caller's own row. OEM providers may omit it.
+    val provider = try {
+      val uri = Uri.parse("content://downloads/my_downloads/$downloadId")
+      val columns = arrayOf("status", "numfailed", "errorMsg")
+      context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val error = DownloadTrace.providerError(cursor.getString(cursor.getColumnIndexOrThrow("errorMsg")))
+          "providerStatus=${cursor.getInt(cursor.getColumnIndexOrThrow("status"))} " +
+            "failedConnections=${cursor.getInt(cursor.getColumnIndexOrThrow("numfailed"))} providerError=$error"
+        } else "providerDetail=missingRow"
+      } ?: "providerDetail=noCursor"
+    } catch (e: Exception) {
+      "providerDetail=unavailable(${e.javaClass.simpleName})"
+    }
+    val network = try {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+      val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+      if (caps == null) "appNetwork=unavailable" else {
+        val transports = listOf(
+          NetworkCapabilities.TRANSPORT_WIFI to "wifi", NetworkCapabilities.TRANSPORT_CELLULAR to "cellular",
+          NetworkCapabilities.TRANSPORT_VPN to "vpn", NetworkCapabilities.TRANSPORT_ETHERNET to "ethernet"
+        ).filter { caps.hasTransport(it.first) }.joinToString("+") { it.second }.ifEmpty { "other" }
+        val dataSaver = if (Build.VERSION.SDK_INT >= 24) cm.restrictBackgroundStatus else "unsupported"
+        "appNetwork=$transports validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} " +
+          "metered=${cm.isActiveNetworkMetered} restrictBackgroundStatus=$dataSaver"
+      }
+    } catch (e: Exception) {
+      "appNetwork=unavailable(${e.javaClass.simpleName})"
+    }
+    "DownloadManager id=$downloadId $provider $network"
   }
 }
