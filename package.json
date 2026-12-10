@@ -62,6 +62,13 @@
       "javaPackageName": "com.eko"
     }
   },
+  "react-native-windows": {
+    "init-windows": {
+      "name": "BackgroundDownloaderWindows",
+      "namespace": "BackgroundDownloaderWindows",
+      "template": "cpp-lib"
+    }
+  },
   "files": [
     "README.md",
     "LICENSE",
@@ -71,6 +78,7 @@
     "src/",
     "lib/",
     "ios/",
+    "windows/",
     "android/build.gradle",
     "android/src/",
     "plugin/build/"
