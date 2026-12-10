@@ -407,9 +407,10 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
           val localUri = downloadStatus.getString("localUri")
 
           if (status == DownloadManager.STATUS_FAILED) downloader.traceManagerProblem(config.id, downloadId)
-          stopTaskProgress(config.id)
-
           synchronized(sharedLock) {
+            // A resume may have transferred ownership while the receiver queried this row.
+            if (downloadIdToConfig[downloadId] !== config) return
+            stopTaskProgress(config.id)
             // Drop any buffered progress that slipped past stopTaskProgress's clearPendingReport
             // (the polling thread may have re-added it between clearPendingReport and this lock)
             progressReporter.clearPendingReport(config.id)
@@ -485,9 +486,12 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
           val onBeginState = onBeginFuture.get()
           bytesTotal = onBeginState.expectedBytes
 
-          config.reportedBegin = true
-          downloadIdToConfig[downloadId] = config
-          saveDownloadIdToConfigMap()
+          synchronized(sharedLock) {
+            // A stop or migration may have removed this row during the HEAD request.
+            if (downloadIdToConfig[downloadId] !== config) return@Thread
+            config.reportedBegin = true
+            saveDownloadIdToConfigMap()
+          }
         }
 
         val onProgressCallable = OnProgress(
@@ -498,8 +502,10 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
           bytesTotal,
           this::onProgressDownload
         )
-        val onProgressFuture = cachedExecutorPool.submit(onProgressCallable)
-        configIdToProgressFuture[config.id] = onProgressFuture
+        synchronized(sharedLock) {
+          if (downloadIdToConfig[downloadId] !== config) return@Thread
+          configIdToProgressFuture[config.id] = cachedExecutorPool.submit(onProgressCallable)
+        }
       } catch (e: Exception) {
         logE(NAME, "resumeTasks: ${Log.getStackTraceString(e)}")
       }
@@ -607,6 +613,9 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
       throw e
     }
   }
+
+  private fun isAppPrivateDestination(destination: String): Boolean =
+    File(destination).canonicalFile.startsWith(reactContext.dataDir.canonicalFile)
 
   private fun enqueueDownload(options: ReadableMap) {
     // Ensure event emitter is initialized before starting download
@@ -791,6 +800,14 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
         }
       }
       return started
+    }
+
+    // DownloadManager runs outside the app's UID. Enqueue can succeed for a
+    // private path and leave the provider retrying before it writes a byte.
+    if (isAppPrivateDestination(destination)) {
+      DownloadTrace.record(id) { "Using ResumableDownloader for app-private destination" }
+      startWithResumableDownloader()
+      return
     }
 
     // On Android 16+ (API 36), DownloadManager has strict path restrictions and throws
@@ -986,6 +1003,20 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
         return
       }
 
+      // Older builds gave DownloadManager a private destination. Convert its
+      // stalled row into the same saved state used for an explicit pause.
+      val managerId = configIdToDownloadId[configId]
+      val config = managerId?.let { downloadIdToConfig[it] }
+      if (managerId != null && config != null && isAppPrivateDestination(config.destination)) {
+        val row = downloader.checkDownloadStatus(managerId)
+        if (row.hasKey("status") && row.getInt("status") == DownloadManager.STATUS_PAUSED &&
+          row.getInt("reason") == DownloadManager.PAUSED_WAITING_TO_RETRY &&
+          row.getDouble("bytesDownloaded") == 0.0) {
+          DownloadTrace.record(configId) { "Migrating stalled private DownloadManager id=$managerId" }
+          pauseTask(configId)
+        }
+      }
+
       // Check if we have saved paused state from a DownloadManager download
       if (downloader.isPaused(configId)) {
         val resumed = downloader.resume(configId, resumableDownloadListener)
@@ -995,7 +1026,6 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
         }
         return
       }
-      val managerId = configIdToDownloadId[configId]
       DownloadTrace.record(configId) {
         if (managerId != null) "resume no-op: Android DownloadManager owns id=$managerId"
         else "resume no-op: no saved pause state or tracked DownloadManager row"
