@@ -1,5 +1,6 @@
 package com.eko.handlers
 
+import com.eko.DownloadTrace
 import com.eko.DownloadConstants
 import com.eko.RNBGDTaskConfig
 import com.eko.interfaces.BeginCallback
@@ -22,6 +23,7 @@ class OnBegin(
     override fun call(): OnBeginState {
         var urlConnection: HttpURLConnection? = null
         try {
+            DownloadTrace.record(config.id) { "DownloadManager metadata HEAD ${config.url}" }
             urlConnection = getConnection(config.url)
             val urlHeaders = urlConnection.headerFields
             val headers = getHeaders(urlConnection, urlHeaders)
@@ -31,6 +33,7 @@ class OnBegin(
             callback.onBegin(config.id, headers, bytesExpected)
             return OnBeginState(config.id, headers, bytesExpected)
         } catch (e: Exception) {
+            DownloadTrace.failure(config.id, "DownloadManager metadata HEAD", e)
             throw Exception(e)
         } finally {
             urlConnection?.disconnect()
@@ -52,6 +55,7 @@ class OnBegin(
 
         // 200 and 206 codes are successful http codes.
         val httpStatusCode = urlConnection.responseCode
+        DownloadTrace.response(config.id, urlConnection, httpStatusCode)
         if (httpStatusCode != HttpURLConnection.HTTP_OK && httpStatusCode != HttpURLConnection.HTTP_PARTIAL) {
             throw Exception("HTTP response not valid: $httpStatusCode")
         }

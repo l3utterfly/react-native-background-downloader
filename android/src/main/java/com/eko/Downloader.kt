@@ -337,6 +337,7 @@ class Downloader(private val context: Context, private val storageManager: com.e
         isAllowedOverMetered = info.isAllowedOverMetered
       )
 
+      DownloadTrace.record(info.configId) { "UIDT scheduled=$scheduled" }
       if (scheduled) {
         RNBackgroundDownloaderModuleImpl.logD(TAG, "Using UIDT job for download: ${info.configId}")
         return true
@@ -359,11 +360,13 @@ class Downloader(private val context: Context, private val storageManager: com.e
     // DownloadManager's "queued for WiFi" instead of failing).
     // First, ensure the service is started as a foreground service
     // Use a no-op action to just wake up the service
+    DownloadTrace.record(info.configId) { "Starting foreground service metered=${info.isAllowedOverMetered}" }
     val startIntent = Intent(context, ResumableDownloadService::class.java)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
         context.startForegroundService(startIntent)
       } catch (e: Exception) {
+        DownloadTrace.failure(info.configId, "startForegroundService", e)
         RNBackgroundDownloaderModuleImpl.logW(TAG, "Could not start foreground service: ${e.message}")
       }
     } else {

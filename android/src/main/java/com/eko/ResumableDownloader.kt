@@ -115,6 +115,7 @@ class ResumableDownloader {
     synchronized(transferLock) {
       if (transferring.size >= maxConcurrentTransfers) {
         if (!waitingForSlot.contains(state.id)) {
+          DownloadTrace.record(state.id) { "Waiting for transfer slot limit=$maxConcurrentTransfers" }
           waitingForSlot.addLast(state.id)
         }
         RNBackgroundDownloaderModuleImpl.logD(
@@ -392,6 +393,17 @@ class ResumableDownloader {
   private fun downloadWithResume(state: DownloadState, listener: DownloadListener, expectedSessionId: Long) {
     val result = executeDownload(state, listener, expectedSessionId)
 
+    DownloadTrace.record(state.id) {
+      val outcome = when (result) {
+        is DownloadResult.Error -> "errorCode=${result.errorCode} message=${result.message}"
+        is DownloadResult.Success -> "complete"
+        is DownloadResult.Paused -> "paused"
+        is DownloadResult.Cancelled -> "cancelled"
+        is DownloadResult.SessionInvalidated -> "session invalidated"
+      }
+      "GET finished session=$expectedSessionId $outcome bytes=${state.bytesDownloaded.get()}/${state.bytesTotal}"
+    }
+
     // Handle the result by notifying the listener
     when (result) {
       is DownloadResult.Success -> {
@@ -435,6 +447,7 @@ class ResumableDownloader {
         return DownloadResult.Cancelled(state.id)
       }
 
+      DownloadTrace.record(state.id) { "GET ${state.url} session=$expectedSessionId offset=${state.bytesDownloaded.get()}" }
       val url = URL(state.url)
       // When the download is bound to a specific network (unmetered-network gate),
       // open the connection on that network so bytes can't leak onto the metered
@@ -470,6 +483,7 @@ class ResumableDownloader {
       }
 
       val responseCode = connection.responseCode
+      DownloadTrace.response(state.id, connection, responseCode)
 
       // Handle response
       when (responseCode) {
@@ -645,6 +659,7 @@ class ResumableDownloader {
       return DownloadResult.Success(state.id, state.destination, bytesDownloaded, bytesTotal)
 
     } catch (e: InterruptedException) {
+      DownloadTrace.failure(state.id, "GET session=$expectedSessionId bytes=${state.bytesDownloaded.get()}", e)
       RNBackgroundDownloaderModuleImpl.logD(TAG, "Download interrupted: ${state.id}")
       // Determine result based on state
       return when {
@@ -654,6 +669,7 @@ class ResumableDownloader {
         else -> DownloadResult.SessionInvalidated(state.id) // Treat unexpected interrupt as session invalidation
       }
     } catch (e: java.io.InterruptedIOException) {
+      DownloadTrace.failure(state.id, "GET session=$expectedSessionId bytes=${state.bytesDownloaded.get()}", e)
       RNBackgroundDownloaderModuleImpl.logD(TAG, "Download I/O interrupted: ${state.id}")
       // Determine result based on state
       return when {
@@ -663,6 +679,7 @@ class ResumableDownloader {
         else -> DownloadResult.SessionInvalidated(state.id)
       }
     } catch (e: Exception) {
+      DownloadTrace.failure(state.id, "GET session=$expectedSessionId bytes=${state.bytesDownloaded.get()}", e)
       // Determine result based on state - expected exceptions vs real errors
       return when {
         state.sessionId.get() != expectedSessionId -> {

@@ -13,6 +13,7 @@ import android.os.PersistableBundle
 import androidx.annotation.RequiresApi
 import com.eko.RNBackgroundDownloaderModuleImpl
 import com.eko.ResumableDownloader
+import com.eko.DownloadTrace
 import com.eko.UIDTDownloadJobService
 import com.eko.utils.ProgressUtils
 
@@ -224,6 +225,7 @@ object UIDTJobManager {
         // any other one has to fit in the quota. Bail out before touching any
         // state - the caller falls back to the foreground service.
         if (UIDTJobIds.jobIdFor(configId, pendingJobs) == null && !hasFreeJobSlot(pendingJobs)) {
+            DownloadTrace.record(configId) { "UIDT scheduler quota reached" }
             RNBackgroundDownloaderModuleImpl.logW(UIDTConstants.TAG, "No JobScheduler slot left for $configId, falling back to foreground service")
             return false
         }
@@ -231,6 +233,7 @@ object UIDTJobManager {
         // Reserve an ID no live job and no concurrent schedule is using
         val jobId = UIDTJobIds.reserveJobId(configId, pendingJobs)
         if (jobId == null) {
+            DownloadTrace.record(configId) { "UIDT job IDs exhausted" }
             RNBackgroundDownloaderModuleImpl.logE(UIDTConstants.TAG, "No free JobScheduler job ID left for $configId, falling back to foreground service")
             return false
         }
@@ -306,9 +309,11 @@ object UIDTJobManager {
         val result = try {
             jobScheduler.schedule(jobInfo)
         } catch (e: RuntimeException) {
+            DownloadTrace.failure(configId, "UIDT schedule jobId=$jobId", e)
             RNBackgroundDownloaderModuleImpl.logE(UIDTConstants.TAG, "JobScheduler rejected the UIDT job for $configId: ${e.message}")
             JobScheduler.RESULT_FAILURE
         }
+        DownloadTrace.record(configId) { "UIDT schedule jobId=$jobId result=$result metered=$isAllowedOverMetered" }
         val success = result == JobScheduler.RESULT_SUCCESS
 
         if (success) {

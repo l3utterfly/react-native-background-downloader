@@ -191,6 +191,7 @@ class UIDTDownloadJobService : JobService() {
         val totalBytes = extras.getLong(UIDTConstants.KEY_TOTAL_BYTES, -1)
         val isAllowedOverMetered = extras.getBoolean(UIDTConstants.KEY_IS_ALLOWED_OVER_METERED, true)
 
+        DownloadTrace.record(configId) { "UIDT started offset=$startByteFromExtras metered=$isAllowedOverMetered" }
         // Extract group info from metadata (for notification grouping)
         val metadataJson = extras.getString(UIDTConstants.KEY_METADATA) ?: "{}"
         var groupId = ""
@@ -299,6 +300,7 @@ class UIDTDownloadJobService : JobService() {
             -1
         }
 
+        DownloadTrace.record(configId) { "UIDT stopped reason=$stopReason" }
         RNBackgroundDownloaderModuleImpl.logD(UIDTConstants.TAG, "onStopJob called for $configId, reason: $stopReason")
 
         if (configId != null) {

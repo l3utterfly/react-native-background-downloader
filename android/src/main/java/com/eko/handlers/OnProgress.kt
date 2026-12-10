@@ -4,6 +4,7 @@ import android.app.DownloadManager
 import android.database.Cursor
 import android.os.SystemClock
 import com.eko.Downloader
+import com.eko.DownloadTrace
 import com.eko.RNBGDTaskConfig
 import com.eko.interfaces.ProgressCallback
 import java.util.concurrent.Callable
@@ -45,6 +46,8 @@ class OnProgress(
     private var lastBytesDownloaded = 0L
 
     override fun call(): OnProgressState? {
+        var lastStatus = -1
+        var lastReason = -1
         while (isRunning) {
             var status = -1
             val query = DownloadManager.Query()
@@ -56,6 +59,7 @@ class OnProgress(
                         // Check if download was intentionally cancelled (paused or stopped)
                         // Use atomic get-and-clear to avoid race conditions
                         val cancelIntent = downloader.getAndClearCancelIntent(downloadId)
+                        DownloadTrace.record(config.id) { "DownloadManager id=$downloadId missing row cancelIntent=$cancelIntent" }
                         if (cancelIntent != null) {
                             // Both PAUSING and STOPPING are intentional - not a failure
                             stopLoopWithSuccess()
@@ -69,6 +73,17 @@ class OnProgress(
                     // are handled by DownloadManager internally with automatic retry. We just poll less frequently
                     // during pause (see getSleepDuration) and continue reporting progress when resumed.
                     status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    if (com.eko.BuildConfig.LAYLA_DOWNLOADER_TRACE) {
+                        val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                        if (status != lastStatus || reason != lastReason) {
+                            DownloadTrace.managerStatus(config.id, downloadId, status, reason,
+                                downloader.getReasonText(status, reason),
+                                getColumnValue(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR, cursor),
+                                getColumnValue(DownloadManager.COLUMN_TOTAL_SIZE_BYTES, cursor))
+                            lastStatus = status
+                            lastReason = reason
+                        }
+                    }
                     when (status) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             stopLoopWithSuccess()
@@ -88,6 +103,7 @@ class OnProgress(
                     }
                 }
             } catch (e: Exception) {
+                DownloadTrace.failure(config.id, "DownloadManager poll id=$downloadId", e)
                 stopLoopWithFail()
                 // if reached maximum memory while downloading, the downloader broadcast can not receive event normally
                 downloader.broadcast(downloadId)

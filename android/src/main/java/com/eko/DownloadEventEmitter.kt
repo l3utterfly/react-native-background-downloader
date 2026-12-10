@@ -25,10 +25,11 @@ class DownloadEventEmitter(
     /**
      * Safely emit an event, handling cases where the emitter might not be ready.
      */
-    private fun safeEmit(eventName: String, params: WritableMap) {
+    private fun safeEmit(id: String, eventName: String, params: WritableMap) {
         try {
             getEmitter().emit(eventName, params)
         } catch (e: Exception) {
+            DownloadTrace.failure(id, "emit $eventName", e)
             RNBackgroundDownloaderModuleImpl.logW(TAG, "Failed to emit $eventName event: ${e.message}")
         }
     }
@@ -41,30 +42,32 @@ class DownloadEventEmitter(
         params.putString("id", id)
         params.putMap("headers", headers)
         params.putDouble("expectedBytes", expectedBytes.toDouble())
-        safeEmit(EVENT_DOWNLOAD_BEGIN, params)
+        safeEmit(id, EVENT_DOWNLOAD_BEGIN, params)
     }
 
     /**
      * Emit a download complete event.
      */
     fun emitComplete(id: String, location: String, bytesDownloaded: Long, bytesTotal: Long) {
+        DownloadTrace.record(id) { "downloadComplete bytes=$bytesDownloaded/$bytesTotal" }
         val params = Arguments.createMap()
         params.putString("id", id)
         params.putString("location", location)
         params.putDouble("bytesDownloaded", bytesDownloaded.toDouble())
         params.putDouble("bytesTotal", bytesTotal.toDouble())
-        safeEmit(EVENT_DOWNLOAD_COMPLETE, params)
+        safeEmit(id, EVENT_DOWNLOAD_COMPLETE, params)
     }
 
     /**
      * Emit a download failed event.
      */
     fun emitFailed(id: String, error: String, errorCode: Int) {
+        DownloadTrace.record(id) { "downloadFailed errorCode=$errorCode message=$error" }
         val params = Arguments.createMap()
         params.putString("id", id)
         params.putInt("errorCode", errorCode)
         params.putString("error", error)
-        safeEmit(EVENT_DOWNLOAD_FAILED, params)
+        safeEmit(id, EVENT_DOWNLOAD_FAILED, params)
     }
 
 }

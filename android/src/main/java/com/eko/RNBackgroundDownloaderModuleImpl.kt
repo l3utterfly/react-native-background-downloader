@@ -401,6 +401,9 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
         if (config != null) {
           val downloadStatus = downloader.checkDownloadStatus(downloadId)
           val status = downloadStatus.getInt("status")
+          DownloadTrace.record(config.id) {
+            "DownloadManager broadcast id=$downloadId status=$status reason=${downloadStatus.getInt("reason")} ${downloadStatus.getString("reasonText")}"
+          }
           val localUri = downloadStatus.getString("localUri")
 
           stopTaskProgress(config.id)
@@ -596,6 +599,15 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
   }
 
   fun download(options: ReadableMap) {
+    try {
+      enqueueDownload(options)
+    } catch (e: Exception) {
+      DownloadTrace.failure(runCatching { options.getString("id") }.getOrNull(), "enqueue", e)
+      throw e
+    }
+  }
+
+  private fun enqueueDownload(options: ReadableMap) {
     // Ensure event emitter is initialized before starting download
     // This fixes issues on first app install where download() might be called
     // before initialize() completes
@@ -659,14 +671,16 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
     }
 
     if (id == null || url == null || destination == null) {
+      DownloadTrace.record(id) { "Missing id, URL or destination" }
       logE(NAME, "download: id, url and destination must be set.")
       return
     }
 
+    DownloadTrace.record(id) { "enqueue url=$url sdk=${Build.VERSION.SDK_INT} metered=$isAllowedOverMetered roaming=$isAllowedOverRoaming" }
     // Resolve redirects if maxRedirects is specified
     if (maxRedirects > 0) {
       logD(NAME, "Resolving redirects for URL: $url (maxRedirects: $maxRedirects)")
-      url = RedirectResolver.resolve(url, maxRedirects, headers)
+      url = RedirectResolver.resolve(url, maxRedirects, headers, id)
       logD(NAME, "Final resolved URL: $url")
     }
 
@@ -715,6 +729,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
 
     // Helper function to start download with DownloadManager and track state
     fun startDownloadManagerDownload(downloadId: Long) {
+      DownloadTrace.record(id) { "DownloadManager enqueued id=$downloadId" }
       val config = RNBGDTaskConfig(id, url, destination, metadataValue, isAllowedOverMetered = isAllowedOverMetered)
       synchronized(sharedLock) {
         // Clean up any stale state from previous downloads with the same ID
@@ -812,6 +827,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
       try {
         startDownloadManagerDownload(downloader.download(request))
       } catch (e: SecurityException) {
+        DownloadTrace.failure(id, "DownloadManager fallback", e)
         // Handle "Unsupported path" SecurityException on Android 16+
         logW(NAME, "DownloadManager SecurityException (path not supported): ${e.message}")
         logD(NAME, "Falling back to ResumableDownloader for download: $id")
@@ -828,6 +844,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
         startDownloadManagerDownload(downloader.download(request))
         logD(NAME, "Using setDestinationInExternalFilesDir for download: $id")
       } catch (e: Exception) {
+        DownloadTrace.failure(id, "DownloadManager fallback", e)
         // DownloadManager failed - fall back to ResumableDownloader
         // This handles OnePlus and other devices that return paths like /data/local/tmp/external/
         logW(NAME, "DownloadManager failed with: ${e.message}")
@@ -840,6 +857,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
   // Pause a download. If it's a DownloadManager download, this cancels it and saves state.
   // If it's already using ResumableDownloader, it pauses the HTTP connection.
   fun pauseTask(configId: String) {
+    DownloadTrace.record(configId) { "pauseTask" }
     synchronized(sharedLock) {
       // First check if it's an active resumable download
       if (downloader.isResumableDownload(configId)) {
@@ -947,6 +965,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
 
   // Resume a paused download using HTTP Range headers via ResumableDownloader.
   fun resumeTask(configId: String) {
+    DownloadTrace.record(configId) { "resumeTask" }
     synchronized(sharedLock) {
       // First check if it's a paused UIDT job (Android 14+)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -976,6 +995,7 @@ class RNBackgroundDownloaderModuleImpl(private val reactContext: ReactApplicatio
   }
 
   fun stopTask(configId: String) {
+    DownloadTrace.record(configId) { "stopTask" }
     synchronized(sharedLock) {
       // Stop progress tracking
       stopTaskProgress(configId)

@@ -1,5 +1,6 @@
 package com.eko.utils
 
+import com.eko.DownloadTrace
 import com.eko.DownloadConstants
 import com.eko.RNBackgroundDownloaderModuleImpl
 import com.facebook.react.bridge.ReadableMap
@@ -21,7 +22,8 @@ object RedirectResolver {
      * [headers] to each probe. Returns the final URL, or [originalUrl] if resolution
      * is disabled ([maxRedirects] <= 0) or fails.
      */
-    fun resolve(originalUrl: String, maxRedirects: Int, headers: ReadableMap?): String {
+    @JvmOverloads
+    fun resolve(originalUrl: String, maxRedirects: Int, headers: ReadableMap?, id: String = "redirect-probe"): String {
         if (maxRedirects <= 0) {
             return originalUrl
         }
@@ -31,6 +33,7 @@ object RedirectResolver {
             var redirectCount = 0
 
             while (redirectCount < maxRedirects) {
+                DownloadTrace.record(id) { "redirect probe HEAD $currentUrl hop=$redirectCount" }
                 val url = URL(currentUrl)
                 val connection = url.openConnection() as HttpURLConnection
 
@@ -46,6 +49,7 @@ object RedirectResolver {
                 connection.readTimeout = DownloadConstants.REDIRECT_TIMEOUT_MS
 
                 val responseCode = connection.responseCode
+                DownloadTrace.response(id, connection, responseCode)
 
                 if (responseCode in 300..399) {
                     // This is a redirect
@@ -89,6 +93,7 @@ object RedirectResolver {
 
             return currentUrl
         } catch (e: Exception) {
+            DownloadTrace.failure(id, "redirect probe", e)
             RNBackgroundDownloaderModuleImpl.logE(TAG, "Failed to resolve redirects for URL: $originalUrl. Error: ${e.message}")
             // Return original URL if redirect resolution fails
             return originalUrl
