@@ -88,11 +88,32 @@ export class DownloadTask {
     return this
   }
 
+  // Linux keeps the native completion receipt until completeHandler. A small restored
+  // transfer can finish between discovery and the caller attaching its done handler.
+  private pendingCompletion?: DoneHandlerParams
+  private pendingFailure?: ErrorHandlerParams
+
+  restoreFailure (failure: ErrorHandlerParams) {
+    if (this.errorHandler) this.onError(failure)
+    else this.pendingFailure = failure
+  }
+
+  restoreCompletion (receipt: DoneHandlerParams) {
+    if (this.state === 'DONE') return
+    if (this.doneHandler) this.onDone(receipt)
+    else this.pendingCompletion = receipt
+  }
+
   done (handler: DoneHandler) {
     if (typeof handler !== 'function')
       throw new Error('done handler must be a function')
 
     this.doneHandler = handler
+    if (this.pendingCompletion) {
+      const receipt = this.pendingCompletion
+      this.pendingCompletion = undefined
+      this.onDone(receipt)
+    }
     return this
   }
 
@@ -101,6 +122,11 @@ export class DownloadTask {
       throw new Error('error handler must be a function')
 
     this.errorHandler = handler
+    if (this.pendingFailure) {
+      const failure = this.pendingFailure
+      this.pendingFailure = undefined
+      this.onError(failure)
+    }
     return this
   }
 

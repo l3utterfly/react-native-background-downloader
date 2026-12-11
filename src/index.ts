@@ -1,7 +1,7 @@
 import { NativeModules, Platform, TurboModuleRegistry, NativeEventEmitter, NativeModule } from 'react-native'
 import { DownloadTask } from './DownloadTask'
 import { UploadTask } from './UploadTask'
-import { Config, DownloadParams, Headers, Metadata, TaskInfo, TaskInfoNative, UploadParams, UploadTaskInfo, UploadTaskInfoNative } from './types'
+import { Config, DoneHandlerParams, DownloadParams, Headers, Metadata, TaskInfo, TaskInfoNative, UploadParams, UploadTaskInfo, UploadTaskInfoNative } from './types'
 import { config, DEFAULT_PROGRESS_INTERVAL, DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_NOTIFICATION_TEXTS } from './config'
 import { log } from './logger'
 import { getNotificationTextsForNative } from './notifications'
@@ -281,9 +281,11 @@ function initializeEventListeners () {
         const task = tasksMap.get(id)
         if (!task)
           log('downloadComplete: task not found in tasksMap', id)
+        else if (String(Platform.OS) === 'linux')
+          task.restoreCompletion(rest)
         else
           task.onDone(rest)
-        tasksMap.delete(id)
+        if (String(Platform.OS) !== 'linux') tasksMap.delete(id)
       })
     )
 
@@ -294,6 +296,8 @@ function initializeEventListeners () {
         const task = tasksMap.get(id)
         if (!task)
           log('downloadFailed: task not found in tasksMap', id)
+        else if (String(Platform.OS) === 'linux')
+          task.restoreFailure(rest)
         else
           task.onError(rest)
         tasksMap.delete(id)
@@ -482,6 +486,18 @@ export const getExistingDownloadTasks = async (): Promise<DownloadTask[]> => {
       metadata,
       errorCode: downloadInfo.errorCode ?? 0,
     }
+    if (String(Platform.OS) === 'linux') {
+      // Keep the same task while the manager and the UI list downloads independently.
+      const task = tasksMap.get(taskInfo.id) ?? new DownloadTask(taskInfo)
+      if (task.state !== 'DONE') {
+        task.bytesDownloaded = taskInfo.bytesDownloaded
+        task.bytesTotal = taskInfo.bytesTotal
+        task.state = taskInfo.state === 1 ? 'PAUSED' : 'DOWNLOADING'
+        const { completion } = downloadInfo as typeof downloadInfo & { completion?: DoneHandlerParams }
+        if (completion) task.restoreCompletion(completion)
+      }
+      return task
+    }
     // second argument re-assigns event handlers
     const task = new DownloadTask(taskInfo, tasksMap.get(taskInfo.id))
 
@@ -519,6 +535,11 @@ export const getExistingDownloadTasks = async (): Promise<DownloadTask[]> => {
   for (const task of downloadTasks)
     tasksMap.set(task.id, task)
 
+  if (String(Platform.OS) === 'linux') {
+    // Install the objects before native can emit progress or completion on a recovered transfer.
+    const linux = nativeModule as typeof nativeModule & { resumeInterruptedDownloads(): Promise<void> }
+    await linux.resumeInterruptedDownloads()
+  }
   return downloadTasks
 }
 
@@ -529,6 +550,7 @@ export const completeHandler = (jobId: string) => {
   }
 
   const nativeModule = ensureNativeModuleInitialized()
+  if (String(Platform.OS) === 'linux' && tasksMap.get(jobId)?.state === 'DONE') tasksMap.delete(jobId)
   return nativeModule.completeHandler(jobId)
 }
 

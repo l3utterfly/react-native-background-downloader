@@ -1,0 +1,4 @@
+add_library(background_downloader_linux STATIC BackgroundDownloaderLinux.cpp)
+target_include_directories(background_downloader_linux PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(background_downloader_linux PUBLIC layla_host_api)
+target_compile_options(background_downloader_linux PRIVATE ${LAYLA_COMPILE_OPTIONS})

@@ -79,6 +79,7 @@
     "lib/",
     "ios/",
     "windows/",
+    "linux/",
     "android/build.gradle",
     "android/src/",
     "plugin/build/"
