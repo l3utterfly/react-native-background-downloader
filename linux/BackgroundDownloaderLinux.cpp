@@ -12,18 +12,27 @@
 
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <system_error>
+#include <thread>
 
 namespace layla {
 namespace {
 namespace fs = std::filesystem;
 using Json = folly::dynamic;
 using Clock = std::chrono::steady_clock;
+
+// A connection that breaks off is tried again from where it stopped. With no byte in this many tries
+// in a row (some ten minutes offline) the download fails, and starting it again picks up the partial.
+constexpr auto RetryDelay = std::chrono::seconds(5);
+constexpr int MaxTriesWithoutProgress = 120;
+constexpr long StallSeconds = 60;
+constexpr auto KeepFailedFor = std::chrono::hours(24 * 3);
 
 struct File {
   int fd = -1;
@@ -122,6 +131,7 @@ struct Job {
   std::string id;
   fs::path destination, journal, partial;
   std::shared_ptr<Transfer> transfer;
+  int triesWithoutProgress = 0;
 };
 
 // All mutations, including HTTP callbacks, hold this mutex. Closing a request invalidates its
@@ -135,6 +145,7 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
     closed_ = true;
     for (auto& [id, job] : jobs_) job->interrupt();
     ownership_.reset();
+    closing_.notify_all();
   }
 
   void download(const Json& options) {
@@ -144,13 +155,25 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
       id = options.at("id").getString();
       load();
       auto job = std::make_shared<Job>(Json::object("options", options)("phase", "active")("validator", ""), store_);
-      for (auto& [otherId, other] : jobs_)
-        if (otherId != id && other->destination == job->destination)
-          throw std::runtime_error("Another download owns this destination");
-      erase(id);
+      std::string abandoned;
+      for (auto& [otherId, other] : jobs_) {
+        if (otherId == id || other->destination != job->destination) continue;
+        if (other->phase() != "failed") throw std::runtime_error("Another download owns this destination");
+        abandoned = otherId;
+      }
+      if (!abandoned.empty()) erase(abandoned);
+      // The same file again after a failure: If-Range makes the server check that it has not changed.
+      if (auto last = jobs_.find(id); last != jobs_.end() && last->second->phase() == "failed" &&
+          last->second->destination == job->destination &&
+          last->second->options().at("url") == job->options().at("url")) {
+        job->record["validator"] = last->second->record.at("validator");
+        jobs_.erase(last);
+      } else {
+        erase(id);
+        fs::remove(job->partial);
+      }
       fs::create_directories(job->destination.parent_path());
       privateDirectory(job->partial.parent_path());
-      fs::remove(job->partial);
       job->save();
       jobs_.emplace(id, job);
       launch(job);
@@ -164,6 +187,7 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
     load();
     Json result = Json::array;
     for (const auto& [id, job] : jobs_) {
+      if (job->phase() == "failed") continue;
       auto bytes = job->transfer ? job->transfer->bytes : fileSize(job->partial);
       auto total = job->transfer ? job->transfer->total : job->record.getDefault("size", 0).asInt();
       Json info = Json::object("id", id)("destination", job->options().at("destination"))
@@ -209,6 +233,8 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
     auto it = jobs_.find(id);
     if (it == jobs_.end()) return;
     auto job = it->second;
+    // The app stops what is left of a failed download before it tries again. Its partial stays for that.
+    if (job->phase() == "failed") return;
     if (method == "stopTask" || (method == "completeHandler" && job->phase() == "complete")) {
       erase(id);
     } else if (method == "pauseTask" && job->phase() == "active") {
@@ -242,6 +268,12 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
     jobs_.swap(restored);
     ownership_.fd = owner.fd;
     owner.fd = -1;
+    // What nobody came back for would fill the disk unseen.
+    for (auto it = jobs_.begin(); it != jobs_.end();) {
+      auto job = (it++)->second;
+      if (job->phase() == "failed" && fs::file_time_type::clock::now() - fs::last_write_time(job->journal) > KeepFailedFor)
+        erase(job->id);
+    }
   }
 
   static int64_t fileSize(const fs::path& path) {
@@ -260,8 +292,15 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
   void emit(const char* event, Json value) {
     if (!closed_) emitToDeviceEmitter(invoker_, event, std::move(value));
   }
-  void failed(const std::shared_ptr<Job>& job, const std::string& reason, int64_t code) {
-    try { erase(job->id); } catch (const std::exception& e) {
+  void failed(const std::shared_ptr<Job>& job, const std::string& reason, int64_t code, bool keep = false) {
+    try {
+      if (keep) {
+        job->record["phase"] = "failed";
+        job->save();
+      } else {
+        erase(job->id);
+      }
+    } catch (const std::exception& e) {
       jobs_.erase(job->id);
       emit("downloadFailed", Json::object("id", job->id)("error", reason + ": " + e.what())("errorCode", code));
       return;
@@ -288,10 +327,12 @@ class Downloads : public std::enable_shared_from_this<Downloads> {
   void launch(const std::shared_ptr<Job>& job);
   void finish(const std::shared_ptr<Job>& job, const std::shared_ptr<Transfer>& transfer,
               const std::string& error, long status);
+  bool retry(const std::shared_ptr<Job>& job, const Transfer& transfer);
   void response(Job& job, Transfer& transfer, const http::Response& response);
   void write(Job& job, Transfer& transfer, const char* data, size_t size);
 
   std::mutex mutex_;
+  std::condition_variable closing_;
   File ownership_;
   fs::path store_;
   std::map<std::string, std::shared_ptr<Job>> jobs_;
@@ -305,6 +346,7 @@ void Downloads::launch(const std::shared_ptr<Job>& job) {
     http::Request request;
     request.url = job->options().at("url").getString();
     request.httpOnly = true;
+    request.stallSeconds = StallSeconds;
     if (auto* headers = job->options().get_ptr("headers"); headers && headers->isObject()) {
       for (const auto& [name, value] : headers->items()) {
         auto key = name.getString(), text = value.getString();
@@ -404,9 +446,25 @@ void Downloads::write(Job& job, Transfer& transfer, const char* data, size_t siz
   }
 }
 
+// Launches the job again shortly, unless it has made no progress for too long. Holds the mutex.
+bool Downloads::retry(const std::shared_ptr<Job>& job, const Transfer& transfer) {
+  job->triesWithoutProgress = transfer.bytes > transfer.offset ? 1 : job->triesWithoutProgress + 1;
+  if (closed_ || job->triesWithoutProgress >= MaxTriesWithoutProgress) return false;
+  std::thread([self = shared_from_this(), job] {
+    std::unique_lock lock(self->mutex_);
+    if (self->closing_.wait_for(lock, RetryDelay, [&] { return self->closed_; })) return;
+    // It may have been paused, resumed, replaced or removed meanwhile.
+    auto current = self->jobs_.find(job->id);
+    if (current != self->jobs_.end() && current->second == job && job->phase() == "active" && !job->transfer)
+      self->launch(job);
+  }).detach();
+  return true;
+}
+
 void Downloads::finish(const std::shared_ptr<Job>& job, const std::shared_ptr<Transfer>& transfer,
                        const std::string& error, long status) {
   job->transfer.reset();
+  bool interrupted = false;
   try {
     if (status == 416 && transfer->offset) {
       transfer->file.reset();
@@ -416,6 +474,11 @@ void Downloads::finish(const std::shared_ptr<Job>& job, const std::shared_ptr<Tr
       return;
     }
     if (!transfer->error.empty()) throw std::runtime_error(transfer->error);
+    interrupted = error.empty() ? status == 408 || status == 429 || status >= 500 : transfer->request->interrupted();
+    if (interrupted && retry(job, *transfer)) {
+      transfer->file.reset();
+      return;
+    }
     if (!error.empty()) throw std::runtime_error(error);
     if (status != 200 && status != 206) throw std::runtime_error("HTTP " + std::to_string(status));
     if (transfer->file.fd < 0 || (transfer->total >= 0 && transfer->bytes != transfer->total))
@@ -428,7 +491,7 @@ void Downloads::finish(const std::shared_ptr<Job>& job, const std::shared_ptr<Tr
     complete(*job);
   } catch (const std::exception& e) {
     transfer->file.reset();
-    failed(job, e.what(), status >= 400 ? 0x80190000L + status : -1);
+    failed(job, e.what(), status >= 400 ? 0x80190000L + status : -1, interrupted);
   }
 }
 

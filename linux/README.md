@@ -11,6 +11,11 @@ destination. On resume, the client requests the remaining bytes using the saved 
 Last-Modified date. It verifies the response range and restarts from byte zero when the
 server returns a full response or the saved partial lacks a validator.
 
+A connection that breaks off, delivers nothing for a minute or ends in HTTP 408, 429 or 5xx is
+tried again every five seconds from where it stopped. After 120 tries in a row without a new
+byte the download fails. Its journal and partial file stay for three days, so starting the same
+download again continues it. A full disk or an HTTP error like 404 fails at once and removes both.
+
 After the transfer finishes, the module flushes the partial file, records its size, then
 renames it into place. It retains a completion receipt until the consumer calls
 `completeHandler(id)`. This lets the app finish a ZIP install across a restart. Stopping an
